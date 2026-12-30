@@ -11,7 +11,8 @@ textarea{min-height:100px;resize:vertical}fieldset{border:0;padding:0;margin:0}l
 button{font:inherit;font-weight:600;border:1px solid var(--acc);border-radius:6px;padding:10px 24px;background:var(--acc);color:var(--on);cursor:pointer}button.alt{background:none;color:var(--acc)}
 :focus-visible{outline:3px solid var(--acc);outline-offset:2px}[hidden]{display:none!important}.err{color:var(--err)}
 .now{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}h2{font-size:1.25rem;margin:20px 0 4px}
-.site{border-top:1px solid var(--line);padding:16px 0}h3{font-size:1.05rem;margin:0;overflow-wrap:anywhere}.found{font-weight:600}.tag{font-size:.8rem;font-weight:400;margin-left:10px;padding:2px 8px;border:1px solid var(--line);border-radius:4px;color:var(--sub);white-space:nowrap}.tag[data-s=running]{color:var(--acc);border-color:var(--acc)}
+.site{border-top:1px solid var(--line);padding:16px 0}h3{font-size:1.05rem;margin:0;overflow-wrap:anywhere}.found{font-weight:600}.bar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between}.small{padding:3px 12px;font-size:.875rem}.site .small{margin-left:10px}
+.tag{font-size:.8rem;font-weight:400;margin-left:10px;padding:2px 8px;border:1px solid var(--line);border-radius:4px;color:var(--sub);white-space:nowrap}.tag[data-s=running]{color:var(--acc);border-color:var(--acc)}
 footer{border-top:1px solid var(--line);margin-top:32px;padding-top:20px}
 .hit{display:flex;gap:16px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:12px 0}
 .hit img{width:110px;height:110px;object-fit:contain;border-radius:6px;background:var(--bg);flex:none}.hit div{min-width:0}.hit a{color:var(--acc);overflow-wrap:anywhere}
@@ -28,14 +29,14 @@ footer{border-top:1px solid var(--line);margin-top:32px;padding-top:20px}
 <label class="opt"><input type="checkbox" name="related" value="1" checked> よく似た顔が見つかったら、関連するページも調べる<span class="sub">前後の記事、同じイベントやアルバムなど、関連していそうなリンク先を優先してたどります</span></label>
 <details><summary>そのほかの設定</summary>
 <div><label for="targets">保存した画像・スクリーンショットを調べる</label><p class="sub">ログインが必要なサイトなど、URLでは調べられない場合に使います。</p><input id="targets" name="targets" type="file" accept="image/*" multiple></div></details>
-<div><button id="go">調べる</button> <button id="stop" type="button" class="alt" hidden>中止</button><p id="msg" class="err" role="alert"></p></div>
+<div><button id="go">調べる</button> <button id="stop" type="button" class="alt" hidden>すべて中止</button><p id="info" class="sub" role="status"></p><p id="msg" class="err" role="alert"></p></div>
 </form>
-<section id="res" hidden><h2 id="head" role="status"></h2><details id="probs" hidden><summary></summary><ul></ul></details><div id="sites"></div>
+<section id="res" hidden><div class="bar"><h2 id="head" role="status"></h2><button id="clear" type="button" class="alt small" hidden>結果を消去</button></div><div id="sites"></div>
 <p class="sub">掲載場所のリンクは写真の近くを開きます。ずれたときは「何枚目」を目安に探してください。</p><p class="sub">類似度は「同じ人である確率」ではありません。必ず元の画像を見て確認してください。横顔、マスク、小さい顔は見逃すことがあります。</p></section><footer><button id="quit" type="button" class="alt">アプリを終了</button> <span id="ver" class="sub"></span></footer></main>
 <script>
 const $=i=>document.getElementById(i),el=(t,x)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;return e};
 const link=(u,t)=>{if(!/^https?:/.test(u))return el('span',u);const a=el('a',t||u);a.href=u;a.target='_blank';a.rel='noopener noreferrer';return a};
-let ended=false,run=Date.now(),cards=[];
+let ended=false,run=Date.now(),cards=new Map();
 const LABEL={waiting:'待機中',running:'調査中',done:'完了',stopped:'中止'};
 function tally(hits){const a=hits.filter(h=>h.level=='strong').length,b=hits.length-a;return [a&&`一致の可能性が高い画像 ${a}件`,b&&`要確認 ${b}件`].filter(Boolean).join('、')}
 function hitCard(h,n){
@@ -47,17 +48,18 @@ function hitCard(h,n){
  c.append(i,d);return c}
 function fillList(det,label,items,count){det.hidden=!count;det.firstChild.textContent=`${label} ${count}件`;det.lastChild.replaceChildren(...items.map(x=>el('li',x)))}
 function siteCard(n){
- const c={box:el('section'),title:el('h3'),tag:el('span'),found:el('p'),count:el('p'),now:el('p'),hits:el('div'),bad:el('details'),sig:''};
+ const c={box:el('section'),title:el('h3'),tag:el('span'),found:el('p'),count:el('p'),now:el('p'),hits:el('div'),bad:el('details'),halt:el('button','このサイトを中止'),sig:''};
  c.box.className='site';c.tag.className='tag';c.count.className='sub';c.now.className='sub now';c.found.className='found';c.bad.append(el('summary'),el('ul'));
- c.name=el('span');c.title.append(c.name,c.tag);c.box.append(c.title,c.found,c.count,c.now,c.hits,c.bad);return c}
+ c.name=el('span');c.halt.type='button';c.halt.className='alt small';c.halt.onclick=async()=>{c.halt.disabled=true;await fetch('/stop/'+n,{method:'POST'}).catch(()=>{});poll()};c.title.append(c.name,c.tag,c.halt);c.box.append(c.title,c.found,c.count,c.now,c.hits,c.bad);return c}
 function show(s){
- $('res').hidden=false;$('go').disabled=s.running;$('stop').hidden=!s.running;
+ $('res').hidden=!s.sites.length;$('stop').hidden=!s.running;$('go').textContent=s.running?'追加して調べる':'調べる';
  const all=tally(s.sites.flatMap(x=>x.hits)),left=s.sites.filter(x=>x.status=='running'||x.status=='waiting').length;
- $('head').textContent=(s.running?`調べています…（${s.sites.length}件中 ${s.sites.length-left}件完了）`:s.stopped?'中止しました':'調べ終わりました')+(all?' '+all:'');
- fillList($('probs'),'使えなかった自分の写真',s.problems,s.problems.length);
- if(cards.length!=s.sites.length){cards=s.sites.map((_,n)=>siteCard(n));$('sites').replaceChildren(...cards.map(c=>c.box))}
- s.sites.forEach((x,n)=>{const c=cards[n],busy=x.status=='running',over=x.status=='done'||x.status=='stopped';
-  c.name.textContent=x.name;c.tag.textContent=LABEL[x.status];c.tag.dataset.s=x.status;
+ $('clear').hidden=left==s.sites.length;
+ $('head').textContent=(s.running?`調べています…（${s.sites.length}件中 ${s.sites.length-left}件終了）`:'調べ終わりました')+(all?' '+all:'');
+ const ids=new Set(s.sites.map(x=>x.id));for(const [k,c] of cards)if(!ids.has(k)){c.box.remove();cards.delete(k)}
+ s.sites.forEach(x=>{const n=x.id;if(!cards.has(n)){cards.set(n,siteCard(n));$('sites').append(cards.get(n).box)}
+  const c=cards.get(n),busy=x.status=='running',over=x.status=='done'||x.status=='stopped';
+  c.name.textContent=x.name;c.tag.textContent=LABEL[x.status];c.tag.dataset.s=x.status;c.halt.hidden=over;
   c.found.textContent=tally(x.hits)||(over?(x.faces?'一致する顔は見つかりませんでした':x.images?'顔の写った画像はありませんでした':'画像を調べられませんでした'):'');
   c.count.textContent=x.status=='waiting'?'':`${x.pages}ページ・画像${x.images}枚・顔${x.faces}個を確認`+(x.related?`・関連ページ ${x.related}件を優先`:'')+(busy&&x.waiting[0]+x.waiting[1]?`・残り ${x.waiting[0]}ページと画像${x.waiting[1]}枚（増えることがあります）`:'')+(x.unreadable?`（読み込めない画像 ${x.unreadable}件）`:'');
   c.now.textContent=x.now;
@@ -65,13 +67,17 @@ function show(s){
    c.hits.replaceChildren(...[...x.hits].sort((a,b)=>b.score-a.score).map(h=>hitCard(h,n)));
    fillList(c.bad,'調べられなかったもの',x.errors.map(e=>(e.url?e.url+' — ':'')+e.why),x.error_count)}
  })}
-async function poll(){if(ended)return;try{const s=await(await fetch('/status')).json();if(!s.sites)return;show(s);if(s.running)setTimeout(poll,800)}catch{if(ended)return;$('msg').textContent='アプリは終了しています。もう一度使うには、アプリを起動してからこのページを再読み込みしてください。';$('go').disabled=false;$('stop').hidden=true;
- if(!$('res').hidden)$('head').textContent='アプリが終了したため、検索を中断しました';document.querySelectorAll('.now').forEach(e=>e.textContent='');document.querySelectorAll('.tag[data-s=running],.tag[data-s=waiting]').forEach(e=>{e.textContent='中断';e.dataset.s='stopped'})}}
-$('f').onsubmit=async e=>{e.preventDefault();$('msg').textContent='';$('go').disabled=true;
+let timer,turn=0;
+async function poll(){if(ended)return;clearTimeout(timer);const my=++turn;try{const s=await(await fetch('/status')).json();if(my!=turn)return;show(s);if(s.running)timer=setTimeout(poll,800)}catch{if(ended||my!=turn)return;$('msg').textContent='アプリは終了しています。もう一度使うには、アプリを起動してからこのページを再読み込みしてください。';$('go').disabled=false;$('stop').hidden=true;
+ if(!$('res').hidden)$('head').textContent='アプリが終了したため、検索を中断しました';document.querySelectorAll('.site .small').forEach(e=>e.hidden=true);$('clear').hidden=true;document.querySelectorAll('.now').forEach(e=>e.textContent='');document.querySelectorAll('.tag[data-s=running],.tag[data-s=waiting]').forEach(e=>{e.textContent='中断';e.dataset.s='stopped'})}}
+$('f').onsubmit=async e=>{e.preventDefault();$('msg').textContent=$('info').textContent='';$('go').disabled=true;
  try{const r=await fetch('/start',{method:'POST',body:new FormData(e.target)}),j=await r.json();
- if(!r.ok){$('msg').textContent=[j.error,...(j.problems||[])].join(' ');$('go').disabled=false;return}cards=[];$('sites').replaceChildren();run=Date.now();poll()}
- catch{$('msg').textContent='送信できませんでした。写真の枚数を減らすか、アプリが起動しているか確認してください。';$('go').disabled=false}};
-$('stop').onclick=()=>fetch('/stop',{method:'POST'});$('quit').onclick=async()=>{if(!$('stop').hidden&&!confirm('検索中です。中断してアプリを終了しますか？'))return;
+ $('msg').textContent=[j.error,...(j.problems||[])].filter(Boolean).join(' ');
+ if(r.ok){$('info').textContent=`${j.count}件の調査を始めました。検索中でも、URLを入れて追加できます。`;$('urls').value='';$('targets').value='';poll()}}
+ catch{$('msg').textContent='送信できませんでした。写真の枚数を減らすか、アプリが起動しているか確認してください。'}
+ $('go').disabled=false};
+$('clear').onclick=async()=>{if(!confirm('終わったサイトの結果を消去しますか？'))return;await fetch('/clear',{method:'POST'}).catch(()=>{});poll()};
+$('stop').onclick=async()=>{await fetch('/stop',{method:'POST'}).catch(()=>{});poll()};$('quit').onclick=async()=>{if(!$('stop').hidden&&!confirm('検索中です。中断してアプリを終了しますか？'))return;
  try{const r=await fetch('/quit',{method:'POST'});if(!r.ok)throw 0}catch{$('msg').textContent='終了できませんでした。すでに終了している可能性があります。';return}
  const m=document.querySelector('main');m.replaceChildren(el('h1','アプリを終了しました'),el('p','このタブは閉じて構いません。もう一度使うときは、アプリを起動してください。'));ended=true};
 async function ver(){try{const v=await(await fetch('/version')).json();$('ver').textContent=`バージョン ${v.version}`+(v.message?' — '+v.message:'')}catch{}}

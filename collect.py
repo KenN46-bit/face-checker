@@ -1,4 +1,5 @@
 """指定ページから画像URLを集める。"""
+import copy
 import re
 import threading
 import time
@@ -40,6 +41,12 @@ class Fetcher:
         self.intervals, self.next_at = {}, {}
         self.lock = threading.Lock()
         self.robots, self.robots_lock = {}, threading.Lock()
+
+    def for_site(self, stop):
+        """接続とアクセス間隔の管理は共有し、中止の合図だけを別にした取得係。"""
+        view = copy.copy(self)
+        view.stop = stop
+        return view
 
     def _wait(self, net):
         while True:

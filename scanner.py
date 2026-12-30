@@ -245,8 +245,21 @@ class Scan:
                 for page in list(g["pages"]):
                     self._follow(g, page)
 
+    @property
+    def active(self):
+        return self.status in ("waiting", "running")
+
+    def cancel(self):
+        with self.lock:
+            if self.active:
+                self.stop.set()
+                if self.status == "waiting":
+                    self.status = "stopped"
+
     def run(self):
         with self.lock:
+            if self.stop.is_set():
+                return
             self.status = "running"
         page_pool = ThreadPoolExecutor(PAGE_WORKERS)
         image_pool = ThreadPoolExecutor(IMAGE_WORKERS)
@@ -262,6 +275,12 @@ class Scan:
             image_pool.shutdown(wait=False, cancel_futures=True)
             with self.lock:
                 self.status, self.now = "stopped" if self.stop.is_set() else "done", ""
+                # 結果の表示に要らないものは手放す（結果を残し続けてもメモリを使い過ぎないように）
+                self.uploads = []
+                for x in (self.pageq, self.pageq1, self.imgq, self.imgq1, self.queued, self.started,
+                          self.bodies, self.related, self.img_groups, self.groups):
+                    x.clear()
+                self.stale = 0
 
     def _loop(self, page_pool, image_pool):
         uploads = {}
@@ -337,28 +356,51 @@ def group_sites(urls):
     return groups
 
 
-class Job:
-    """複数サイトの Scan を並行して動かす。アクセス間隔の管理と照合エンジンは共有する。"""
+class Board:
+    """調査中と調査済みのサイトをまとめて持つ。検索中でもサイトを追加・中止できる。"""
 
-    def __init__(self, engines, refs, urls, uploads, whole, problems, related=True):
-        self.stop, self.problems, self.running = threading.Event(), problems, True
-        fetch = collect.Fetcher(self.stop)
-        self.scans = [Scan(min((collect.host(u) for u in g), key=len), engines, fetch, refs, g, [], whole, related)
-                      for g in group_sites(urls)]
-        if uploads:
-            self.scans.insert(0, Scan("手元の画像", engines, fetch, refs, [], uploads, False, False))
+    def __init__(self, engines):
+        self.engines = engines
+        self.fetch = collect.Fetcher(threading.Event())
+        self.pool = ThreadPoolExecutor(MAX_SITES)
+        self.lock = threading.Lock()
+        self.scans, self.next_id = {}, 1      # 番号 -> Scan（追加順）
 
-    def run(self):
-        try:
-            with ThreadPoolExecutor(MAX_SITES) as pool:
-                list(pool.map(Scan.run, self.scans))
-        finally:
-            self.running = False
+    def _covered(self, url, whole):
+        """調査中のサイトに含まれていて、改めて調べる必要がないURLか。"""
+        return any(s.active and (s.whole and collect.in_site(url, set(s.hosts)) or not whole and url in s.urls)
+                   for s in self.scans.values())
+
+    def add(self, refs, urls, uploads, whole, related=True):
+        """追加した件数と、すでに調査中のため省いたURLを返す。"""
+        with self.lock:
+            skipped = [u for u in urls if self._covered(u, whole)]
+            new = [("手元の画像", [], uploads)] if uploads else []
+            for g in group_sites([u for u in urls if u not in skipped]):
+                new.append((min((collect.host(u) for u in g), key=len), g, []))
+            for name, group, files in new:
+                scan = Scan(name, self.engines, self.fetch.for_site(threading.Event()), refs, group, files,
+                            whole and bool(group), related and bool(group))
+                self.scans[self.next_id] = scan
+                self.next_id += 1
+                self.pool.submit(scan.run)
+            return len(new), skipped
+
+    def stop(self, sid=None):
+        """指定したサイト（省略時はすべて）を中止する。"""
+        with self.lock:
+            for s in ([self.scans[sid]] if sid in self.scans else [] if sid else self.scans.values()):
+                s.cancel()
+
+    def clear(self):
+        """終わったサイトの結果を消す。調査中のものは残す。"""
+        with self.lock:
+            self.scans = {i: s for i, s in self.scans.items() if s.active}
 
     def snapshot(self):
-        running = self.running  # 先に読む（完了と表示した時点で全結果が揃っているように）
-        return {"running": running, "stopped": self.stop.is_set(), "problems": self.problems,
-                "sites": [s.snapshot() for s in self.scans]}
+        with self.lock:
+            sites = [{"id": i, **s.snapshot()} for i, s in self.scans.items()]
+        return {"running": any(s["status"] in ("waiting", "running") for s in sites), "sites": sites}
 
 
 def reason(e):

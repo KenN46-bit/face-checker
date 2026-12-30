@@ -11,7 +11,7 @@ from flask import Flask, Response, abort, jsonify, render_template, request
 
 import faces
 import updater
-from scanner import Engines, Job
+from scanner import Board, Engines
 
 PORT = int(os.environ.get("PORT", 5057))
 
@@ -19,8 +19,7 @@ app = Flask(__name__)
 app.config.update(TRUSTED_HOSTS=["127.0.0.1", "localhost"], MAX_CONTENT_LENGTH=300_000_000,
                   MAX_FORM_MEMORY_SIZE=2_000_000)
 engines = None
-job = None
-lock = threading.Lock()
+board = None
 
 
 @app.before_request
@@ -37,60 +36,64 @@ def index():
 
 @app.post("/start")
 def start():
-    global job
-    with lock:
-        if job and job.running:
-            return jsonify(error="すでに実行中です"), 409
-        refs, problems = [], []
-        for file in request.files.getlist("refs"):
-            if not file.filename:
-                continue
-            found = engines.analyze(file.read())
-            if found is None:
-                problems.append(f"{file.filename}: 画像を読み込めません（HEICの場合はJPEGに変換してください）")
-            elif len(found) != 1:
-                problems.append(f"{file.filename}: " + ("顔が見つかりません" if not found else "複数の顔が写っています。1人だけの写真にしてください"))
-            else:
-                refs.append(found[0][0])
-        if not refs:
-            return jsonify(error="使える自分の写真がありません。", problems=problems), 400
-        urls = []
-        for line in request.form.get("urls", "").split():
-            u = line if "://" in line else "https://" + line
-            try:
-                p = urlsplit(u)
-                valid = p.scheme in ("http", "https") and p.hostname
-            except ValueError:
-                valid = False
-            if not valid:
-                return jsonify(error=f"URLの形式が正しくありません: {line}"), 400
-            if u not in urls:
-                urls.append(u)
-        uploads = [(x.filename, x.read()) for x in request.files.getlist("targets") if x.filename]
-        if not urls and not uploads:
-            return jsonify(error="調べるURLか画像を指定してください。"), 400
-        whole = request.form.get("scope") == "site"
-        job = Job(engines, refs, urls, uploads, whole, problems, request.form.get("related") == "1")
-        threading.Thread(target=job.run, daemon=True).start()
-    return jsonify(ok=True)
+    refs, problems = [], []
+    for file in request.files.getlist("refs"):
+        if not file.filename:
+            continue
+        found = engines.analyze(file.read())
+        if found is None:
+            problems.append(f"{file.filename}: 画像を読み込めません（HEICの場合はJPEGに変換してください）")
+        elif len(found) != 1:
+            problems.append(f"{file.filename}: " + ("顔が見つかりません" if not found else "複数の顔が写っています。1人だけの写真にしてください"))
+        else:
+            refs.append(found[0][0])
+    if not refs:
+        return jsonify(error="使える自分の写真がありません。", problems=problems), 400
+    urls = []
+    for line in request.form.get("urls", "").split():
+        u = line if "://" in line else "https://" + line
+        try:
+            p = urlsplit(u)
+            valid = p.scheme in ("http", "https") and p.hostname
+        except ValueError:
+            valid = False
+        if not valid:
+            return jsonify(error=f"URLの形式が正しくありません: {line}"), 400
+        if u not in urls:
+            urls.append(u)
+    uploads = [(x.filename, x.read()) for x in request.files.getlist("targets") if x.filename]
+    if not urls and not uploads:
+        return jsonify(error="調べるURLか画像を指定してください。"), 400
+    count, skipped = board.add(refs, urls, uploads, request.form.get("scope") == "site",
+                               request.form.get("related") == "1")
+    if not count:
+        return jsonify(error="入力したサイトは、すでに調査中です。", problems=problems), 409
+    return jsonify(ok=True, count=count, problems=problems + [f"すでに調査中のため省きました: {u}" for u in skipped])
 
 
 @app.get("/status")
 def status():
-    return jsonify(job.snapshot() if job else {"running": False})
+    return jsonify(board.snapshot())
 
 
 @app.get("/face/<int:site>/<int:i>")
 def face(site, i):
-    if not job or site >= len(job.scans) or i >= len(job.scans[site].thumbs):
+    scan = board.scans.get(site)
+    if not scan or i >= len(scan.thumbs):
         abort(404)
-    return Response(job.scans[site].thumbs[i], mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+    return Response(scan.thumbs[i], mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.post("/stop")
-def stop_scan():
-    if job:
-        job.stop.set()
+@app.post("/stop/<int:site>")
+def stop_scan(site=None):
+    board.stop(site)
+    return jsonify(ok=True)
+
+
+@app.post("/clear")
+def clear():
+    board.clear()
     return jsonify(ok=True)
 
 
@@ -132,6 +135,7 @@ if __name__ == "__main__":
                      "前に起動したターミナルで Ctrl+C を押すか、そのウインドウを閉じてから、もう一度起動してください。")
     faces.ensure_models()
     engines = Engines()
+    board = Board(engines)
     url = f"http://127.0.0.1:{PORT}"
     print(f"\n起動しました → {url}\n終了するには Ctrl+C\n", flush=True)
     updater.start()
