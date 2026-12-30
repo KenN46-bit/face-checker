@@ -11,7 +11,7 @@ import faces
 
 # SFace の公式しきい値は 0.363。その上に「高」の帯を設ける。
 POSSIBLE, STRONG = 0.363, 0.50
-PAGE_WORKERS, IMAGE_WORKERS = 4, 10
+PAGE_WORKERS, IMAGE_WORKERS = 6, 16
 MAX_SITES = 8          # 同時に調べるサイト数。超えた分は空きを待つ
 MAX_IMAGES = 50_000     # サイトごと
 MAX_RELATED = 300       # 「入力したページだけ」のとき、関連リンクで広げるページ数（サイトごと）

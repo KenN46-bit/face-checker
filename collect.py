@@ -21,6 +21,8 @@ LOC = re.compile(r"<(image:)?loc>\s*(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?\s*</", re.S)
 TRACKING = re.compile(r"(?<=[?&])(?:utm_\w+|fbclid|gclid)=[^&]*&?")
 MAX_BYTES = 20_000_000
 MAX_PAGES = 10_000
+FASTEST = 0.033       # 1サーバーへの最短間隔（毎秒約30回）
+START_CONN, MAX_CONN = 6, 16   # 1サーバーへの同時接続数（最初 / 最大）
 
 
 class Stopped(Exception):
@@ -33,12 +35,15 @@ class Fetcher:
     def __init__(self, stop, interval=0.08):
         self.s = requests.Session()
         self.s.headers["User-Agent"] = UA
-        adapter = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=32)
+        adapter = requests.adapters.HTTPAdapter(pool_connections=64, pool_maxsize=64)
         self.s.mount("http://", adapter)
         self.s.mount("https://", adapter)
         self.stop = stop
         self.interval = interval
         self.intervals, self.next_at = {}, {}
+        self.busy, self.limits = {}, {}   # サーバー -> 接続中の数 / 同時接続の上限
+        self.speed = {}        # サーバー -> 応答時間の記録
+        self.fixed = set()     # 速度を上げてはいけないサーバー（混雑の応答や robots.txt の指定があった）
         self.lock = threading.Lock()
         self.robots, self.robots_lock = {}, threading.Lock()
 
@@ -48,23 +53,52 @@ class Fetcher:
         view.stop = stop
         return view
 
-    def _wait(self, net):
+    def _enter(self, net):
+        """アクセスしてよくなるまで待つ。間隔と、同時接続数の両方を守る。"""
         while True:
             with self.lock:
                 now = time.monotonic()
-                at = self.next_at.get(net, 0)
-                if at <= now:
-                    self.next_at[net] = now + self.intervals.get(net, self.interval)
-                    break
-            if self.stop.wait(min(at - now, 1)):
+                wait = self.next_at.get(net, 0) - now
+                if wait <= 0:
+                    if self.busy.get(net, 0) < self.limits.get(net, START_CONN):
+                        self.next_at[net] = now + self.intervals.get(net, self.interval)
+                        self.busy[net] = self.busy.get(net, 0) + 1
+                        break
+                    wait = 0.03
+            if self.stop.wait(min(wait, 1)):
                 raise Stopped
-        if self.stop.is_set():
-            raise Stopped
+
+    def _leave(self, net):
+        with self.lock:
+            self.busy[net] -= 1
+
+    def _adjust(self, net, seconds):
+        """応答が安定して速ければ速度を上げ、遅くなってきたら（混雑の兆候）下げる。"""
+        with self.lock:
+            if net in self.fixed:
+                return
+            rec = self.speed.setdefault(net, {"recent": [], "best": None})
+            rec["recent"].append(seconds)
+            if len(rec["recent"]) < 6:
+                return
+            typical = sorted(rec["recent"])[3]
+            rec["recent"] = []
+            rec["best"] = typical if rec["best"] is None else min(rec["best"], typical)
+            gap = self.intervals.get(net, self.interval)
+            conn = self.limits.get(net, START_CONN)
+            if typical > rec["best"] * 1.8 + 0.05:
+                self.intervals[net] = min(0.5, gap * 1.25)
+                self.limits[net] = max(2, conn // 2)
+            else:
+                self.intervals[net] = max(FASTEST, gap * 0.8)
+                self.limits[net] = min(MAX_CONN, conn + 1)
 
     def _slow_down(self, net, retry_after):
         """429/503 を受けたら、そのサーバーへのアクセスを休み、以後の間隔も広げる。"""
         pause = min(int(retry_after), 60) if retry_after.isdigit() else 5
         with self.lock:
+            self.fixed.add(net)
+            self.limits[net] = 3
             self.intervals[net] = min(2.0, max(0.25, self.intervals.get(net, self.interval) * 2))
             self.next_at[net] = max(self.next_at.get(net, 0), time.monotonic() + pause)
 
@@ -72,24 +106,36 @@ class Fetcher:
         """(本文, Content-Type, 最終URL, 文字コード)"""
         net = urlsplit(url).netloc
         for attempt in range(3):
-            self._wait(net)
-            with self.s.get(url, timeout=(10, 20), stream=True) as r:
-                if r.status_code in (429, 503) and attempt < 2:
-                    self._slow_down(net, r.headers.get("Retry-After", ""))
-                    continue
-                r.raise_for_status()
-                ctype = r.headers.get("Content-Type", "").lower()
-                enc = r.encoding if "charset" in ctype else None
-                if page and "html" not in ctype and not ctype.startswith("image/"):
-                    return b"", ctype, r.url, enc
-                buf = bytearray()
-                for chunk in r.iter_content(65536):
-                    if self.stop.is_set():
-                        raise Stopped
-                    buf += chunk
-                    if len(buf) > MAX_BYTES:
-                        raise ValueError("ファイルが大きすぎます")
-                return bytes(buf), ctype, r.url, enc
+            self._enter(net)
+            try:
+                result = self._request(url, net, page, attempt)
+            except requests.Timeout:
+                self._adjust(net, 20)
+                raise
+            finally:
+                self._leave(net)
+            if result:
+                return result
+
+    def _request(self, url, net, page, attempt):
+        with self.s.get(url, timeout=(10, 20), stream=True) as r:
+            if r.status_code in (429, 503) and attempt < 2:
+                self._slow_down(net, r.headers.get("Retry-After", ""))
+                return None
+            r.raise_for_status()
+            self._adjust(net, r.elapsed.total_seconds())
+            ctype = r.headers.get("Content-Type", "").lower()
+            enc = r.encoding if "charset" in ctype else None
+            if page and "html" not in ctype and not ctype.startswith("image/"):
+                return b"", ctype, r.url, enc
+            buf = bytearray()
+            for chunk in r.iter_content(65536):
+                if self.stop.is_set():
+                    raise Stopped
+                buf += chunk
+                if len(buf) > MAX_BYTES:
+                    raise ValueError("ファイルが大きすぎます")
+            return bytes(buf), ctype, r.url, enc
 
     def rules(self, url):
         p = urlsplit(url)
@@ -106,6 +152,7 @@ class Fetcher:
                 delay = rp.crawl_delay(UA)
                 if delay:
                     with self.lock:
+                        self.fixed.add(p.netloc)
                         self.intervals[p.netloc] = max(self.interval, min(float(delay), 10))
             return self.robots[root]
 
@@ -248,7 +295,7 @@ def parse(html, base, enc=None):
     where = Locator(soup)
 
     def add(dst, u, el=None):
-        if not u or u.strip().startswith("data:"):
+        if not u or u.strip().startswith("data:") or u.split("?")[0].lower().endswith(".svg"):
             return
         try:
             u = urldefrag(urljoin(base, u.strip()))[0]
