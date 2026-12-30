@@ -1,0 +1,14 @@
+{
+  "version": "1.4.1",
+  "repo": "KenN46-bit/face-checker",
+  "files": {
+    "app.py": "ea828532ab81c020f093fa93cf40de43ef9eeff5dcce1dc792cd8d8132f33a9b",
+    "collect.py": "d021aaeafbfa0152f5e1bf5ef2ede9a24cc873412ab6ae6cd08ae6c659c69b66",
+    "faces.py": "65a203f3e07b073fa3631e5958870f5b012fcf8e921eba7a0afb111725c4caf4",
+    "mac/ctl.sh": "d162fc1fd9a90468133f8cd2c38b12610035a36cb1f0b99ed669b3ee4ffb67cb",
+    "requirements.txt": "ab104ac442fa7e19a2033668e677e4df9faf9619ffbcb6bd67a8f43a8e814ae4",
+    "scanner.py": "507d6d7f2cefa17aef73328ce9f18f173f2f4db60ee8da0a214b0fa79c3dbb0c",
+    "templates/index.html": "7578fbb39e49abede2c07aeb6edd993fc9f97386acb7cb67f362e7cbe5439087",
+    "updater.py": "b68db94f76c3e823c4b576d420c11370800136ad0ea974adfcd904a5455bcb71"
+  }
+}

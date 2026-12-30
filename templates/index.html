@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>顔写真チェッカー</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f6f5,#151918);--card:light-dark(#fff,#1f2523);--ink:light-dark(#18211e,#e9efec);--sub:light-dark(#5a6762,#a0ada8);--line:light-dark(#d5dcd9,#38413e);--acc:light-dark(#0b6b57,#5cc9ae);--on:light-dark(#fff,#0d1f1a);--warn:light-dark(#8a5200,#f0b35c);--err:light-dark(#a82a22,#ff938a)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 system-ui,"Hiragino Sans","Yu Gothic UI",sans-serif}
+main{max-width:820px;margin:auto;padding:32px 16px 64px}h1{font-size:1.6rem;margin:0}p{margin:4px 0}.sub{color:var(--sub);font-size:.875rem}
+form{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:20px;margin:20px 0;display:grid;gap:20px}
+label{font-weight:600;display:block}textarea,input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%}
+textarea{min-height:100px;resize:vertical}fieldset{border:0;padding:0;margin:0}legend{font-weight:600;padding:0}.opt{font-weight:400;margin-top:6px}.opt input{width:auto;margin-right:4px}.opt .sub{display:block;padding-left:24px}summary{cursor:pointer}details>div{margin-top:12px}
+button{font:inherit;font-weight:600;border:1px solid var(--acc);border-radius:6px;padding:10px 24px;background:var(--acc);color:var(--on);cursor:pointer}button.alt{background:none;color:var(--acc)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}[hidden]{display:none!important}.err{color:var(--err)}
+.now{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}h2{font-size:1.25rem;margin:20px 0 4px}
+.site{border-top:1px solid var(--line);padding:16px 0}h3{font-size:1.05rem;margin:0;overflow-wrap:anywhere}.found{font-weight:600}.tag{font-size:.8rem;font-weight:400;margin-left:10px;padding:2px 8px;border:1px solid var(--line);border-radius:4px;color:var(--sub);white-space:nowrap}.tag[data-s=running]{color:var(--acc);border-color:var(--acc)}
+footer{border-top:1px solid var(--line);margin-top:32px;padding-top:20px}
+.hit{display:flex;gap:16px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:12px 0}
+.hit img{width:110px;height:110px;object-fit:contain;border-radius:6px;background:var(--bg);flex:none}.hit div{min-width:0}.hit a{color:var(--acc);overflow-wrap:anywhere}
+.strong b{color:var(--acc)}.possible b{color:var(--warn)}li{overflow-wrap:anywhere}
+@media(max-width:480px){.hit img{width:76px;height:76px}}
+</style>
+<main><h1>顔写真チェッカー</h1><p class="sub">指定したサイトの画像に、自分の顔が写っているか調べます。写真と照合結果はこのPCの外に送信されません。</p>
+<form id="f">
+<div><label for="refs">自分の写真</label><p class="sub">1人だけで写った写真を3〜5枚。角度や時期が違うものを混ぜると精度が上がります。</p><input id="refs" name="refs" type="file" accept="image/*" multiple required></div>
+<div><label for="urls">調べるページのURL</label><p class="sub">1行に1つ。複数のサイトを入れると同時に調べ、結果をサイト別に表示します。画像のURLも使えます。</p><textarea id="urls" name="urls" placeholder="https://example.com/event/report.html"></textarea></div>
+<fieldset><legend>調べる範囲</legend>
+<label class="opt"><input type="radio" name="scope" value="site" checked> サイト全体<span class="sub">リンクとサイトマップをたどって、同じサイトのページをすべて調べます</span></label>
+<label class="opt"><input type="radio" name="scope" value="page"> 入力したページだけ<span class="sub">すぐに終わります</span></label></fieldset>
+<label class="opt"><input type="checkbox" name="related" value="1" checked> よく似た顔が見つかったら、関連するページも調べる<span class="sub">前後の記事、同じイベントやアルバムなど、関連していそうなリンク先を優先してたどります</span></label>
+<details><summary>そのほかの設定</summary>
+<div><label for="targets">保存した画像・スクリーンショットを調べる</label><p class="sub">ログインが必要なサイトなど、URLでは調べられない場合に使います。</p><input id="targets" name="targets" type="file" accept="image/*" multiple></div></details>
+<div><button id="go">調べる</button> <button id="stop" type="button" class="alt" hidden>中止</button><p id="msg" class="err" role="alert"></p></div>
+</form>
+<section id="res" hidden><h2 id="head" role="status"></h2><details id="probs" hidden><summary></summary><ul></ul></details><div id="sites"></div>
+<p class="sub">掲載場所のリンクは写真の近くを開きます。ずれたときは「何枚目」を目安に探してください。</p><p class="sub">類似度は「同じ人である確率」ではありません。必ず元の画像を見て確認してください。横顔、マスク、小さい顔は見逃すことがあります。</p></section><footer><button id="quit" type="button" class="alt">アプリを終了</button> <span id="ver" class="sub"></span></footer></main>
+<script>
+const $=i=>document.getElementById(i),el=(t,x)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;return e};
+const link=(u,t)=>{if(!/^https?:/.test(u))return el('span',u);const a=el('a',t||u);a.href=u;a.target='_blank';a.rel='noopener noreferrer';return a};
+let ended=false,run=Date.now(),cards=[];
+const LABEL={waiting:'待機中',running:'調査中',done:'完了',stopped:'中止'};
+function tally(hits){const a=hits.filter(h=>h.level=='strong').length,b=hits.length-a;return [a&&`一致の可能性が高い画像 ${a}件`,b&&`要確認 ${b}件`].filter(Boolean).join('、')}
+function hitCard(h,n){
+ const c=el('article');c.className='hit '+h.level;const i=el('img');i.src=`/face/${n}/${h.id}?${run}`;i.alt='見つかった顔';const d=el('div');
+ const p=el('p');p.append(el('b',h.level=='strong'?'一致の可能性が高い':'要確認'),` 類似度 ${h.score.toFixed(2)}`+(h.small?'（顔が小さいため不確か）':''));d.append(p);
+ const im=el('p');im.append(link(h.image,'元の画像を開く'));d.append(im);
+ for(const g of h.pages){const q=el('p','掲載場所: ');q.append(link(g.frag?g.url.split('#')[0]+g.frag:g.url,g.url));if(g.nth)q.append(el('span',`（ページ内の画像 ${g.of}枚中 ${g.nth}枚目）`));if(g.via)q.append(el('span','［関連リンクから発見］'));d.append(q)}
+ if(h.total>h.pages.length)d.append(el('p',`ほか${h.total-h.pages.length}ページ`));
+ c.append(i,d);return c}
+function fillList(det,label,items,count){det.hidden=!count;det.firstChild.textContent=`${label} ${count}件`;det.lastChild.replaceChildren(...items.map(x=>el('li',x)))}
+function siteCard(n){
+ const c={box:el('section'),title:el('h3'),tag:el('span'),found:el('p'),count:el('p'),now:el('p'),hits:el('div'),bad:el('details'),sig:''};
+ c.box.className='site';c.tag.className='tag';c.count.className='sub';c.now.className='sub now';c.found.className='found';c.bad.append(el('summary'),el('ul'));
+ c.name=el('span');c.title.append(c.name,c.tag);c.box.append(c.title,c.found,c.count,c.now,c.hits,c.bad);return c}
+function show(s){
+ $('res').hidden=false;$('go').disabled=s.running;$('stop').hidden=!s.running;
+ const all=tally(s.sites.flatMap(x=>x.hits)),left=s.sites.filter(x=>x.status=='running'||x.status=='waiting').length;
+ $('head').textContent=(s.running?`調べています…（${s.sites.length}件中 ${s.sites.length-left}件完了）`:s.stopped?'中止しました':'調べ終わりました')+(all?' '+all:'');
+ fillList($('probs'),'使えなかった自分の写真',s.problems,s.problems.length);
+ if(cards.length!=s.sites.length){cards=s.sites.map((_,n)=>siteCard(n));$('sites').replaceChildren(...cards.map(c=>c.box))}
+ s.sites.forEach((x,n)=>{const c=cards[n],busy=x.status=='running',over=x.status=='done'||x.status=='stopped';
+  c.name.textContent=x.name;c.tag.textContent=LABEL[x.status];c.tag.dataset.s=x.status;
+  c.found.textContent=tally(x.hits)||(over?(x.faces?'一致する顔は見つかりませんでした':x.images?'顔の写った画像はありませんでした':'画像を調べられませんでした'):'');
+  c.count.textContent=x.status=='waiting'?'':`${x.pages}ページ・画像${x.images}枚・顔${x.faces}個を確認`+(x.related?`・関連ページ ${x.related}件を優先`:'')+(busy&&x.waiting[0]+x.waiting[1]?`・残り ${x.waiting[0]}ページと画像${x.waiting[1]}枚（増えることがあります）`:'')+(x.unreadable?`（読み込めない画像 ${x.unreadable}件）`:'');
+  c.now.textContent=x.now;
+  const sig=JSON.stringify([x.hits,x.errors]);if(sig!==c.sig){c.sig=sig;
+   c.hits.replaceChildren(...[...x.hits].sort((a,b)=>b.score-a.score).map(h=>hitCard(h,n)));
+   fillList(c.bad,'調べられなかったもの',x.errors.map(e=>(e.url?e.url+' — ':'')+e.why),x.error_count)}
+ })}
+async function poll(){if(ended)return;try{const s=await(await fetch('/status')).json();if(!s.sites)return;show(s);if(s.running)setTimeout(poll,800)}catch{if(ended)return;$('msg').textContent='アプリは終了しています。もう一度使うには、アプリを起動してからこのページを再読み込みしてください。';$('go').disabled=false;$('stop').hidden=true;
+ if(!$('res').hidden)$('head').textContent='アプリが終了したため、検索を中断しました';document.querySelectorAll('.now').forEach(e=>e.textContent='');document.querySelectorAll('.tag[data-s=running],.tag[data-s=waiting]').forEach(e=>{e.textContent='中断';e.dataset.s='stopped'})}}
+$('f').onsubmit=async e=>{e.preventDefault();$('msg').textContent='';$('go').disabled=true;
+ try{const r=await fetch('/start',{method:'POST',body:new FormData(e.target)}),j=await r.json();
+ if(!r.ok){$('msg').textContent=[j.error,...(j.problems||[])].join(' ');$('go').disabled=false;return}cards=[];$('sites').replaceChildren();run=Date.now();poll()}
+ catch{$('msg').textContent='送信できませんでした。写真の枚数を減らすか、アプリが起動しているか確認してください。';$('go').disabled=false}};
+$('stop').onclick=()=>fetch('/stop',{method:'POST'});$('quit').onclick=async()=>{if(!$('stop').hidden&&!confirm('検索中です。中断してアプリを終了しますか？'))return;
+ try{const r=await fetch('/quit',{method:'POST'});if(!r.ok)throw 0}catch{$('msg').textContent='終了できませんでした。すでに終了している可能性があります。';return}
+ const m=document.querySelector('main');m.replaceChildren(el('h1','アプリを終了しました'),el('p','このタブは閉じて構いません。もう一度使うときは、アプリを起動してください。'));ended=true};
+async function ver(){try{const v=await(await fetch('/version')).json();$('ver').textContent=`バージョン ${v.version}`+(v.message?' — '+v.message:'')}catch{}}
+ver();setInterval(()=>ended||ver(),20000);poll();
+</script></html>
